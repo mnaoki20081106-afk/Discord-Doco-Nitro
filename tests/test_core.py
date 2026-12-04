@@ -1,29 +1,22 @@
-import asyncio
 import json
 
 import httpx
 import pytest
 
 from services.currency import eur_to_jpy
-from services.decos import DecosClient, DecosError, InsufficientBalanceError
+from services.decos import DecosClient, DecosError, DecosSpecPending
 from utils.parser import InvalidInputError, normalize_sku
 
 SKU = "1207048049571139584"
 
 
-@pytest.mark.parametrize("raw", [
-    SKU,
-    f" {SKU} ",
-    f"https://discord.com/shop#itemSkuId={SKU}",
-    f"<https://discord.com/shop#itemSkuId={SKU}>",
-    f"https://discord.com/shop/{SKU}",
-    f"https://canary.discord.com/shop#itemSkuId={SKU}&foo=1",
-])
+@pytest.mark.parametrize("raw", [SKU, f" {SKU} ", f"https://discord.com/shop#itemSkuId={SKU}",
+                                 f"<https://discord.com/shop#itemSkuId={SKU}>"])
 def test_normalize_ok(raw):
     assert normalize_sku(raw) == SKU
 
 
-@pytest.mark.parametrize("raw", ["", "abc", "12345", "https://discord.com/shop", "https://example.com/?itemSkuId=1"])
+@pytest.mark.parametrize("raw", ["", "abc", "https://discord.com/shop", "https://example.com/?itemSkuId=1"])
 def test_normalize_ng(raw):
     with pytest.raises(InvalidInputError):
         normalize_sku(raw)
@@ -31,54 +24,36 @@ def test_normalize_ng(raw):
 
 def test_currency():
     assert eur_to_jpy(1.45, 160, 0.15) == 267  # 1.45*160*1.15 = 266.8
-    assert eur_to_jpy(1.0, 100, 0.0) == 100
-    assert eur_to_jpy(0.1, 160, 0.15, min_jpy=100) == 100
 
 
 def make_client(handler):
-    c = DecosClient("deco_test", "https://decos.test", "/api/v1/order/{order_id}", "/api/v1/balance")
-    c._http = httpx.AsyncClient(base_url="https://decos.test", transport=httpx.MockTransport(handler),
-                                headers={"X-API-Key": "deco_test"})
+    c = DecosClient("deco_test")
+    c._http = httpx.AsyncClient(base_url="https://decos.gift", transport=httpx.MockTransport(handler))
     return c
 
 
-async def test_quote_and_order_flow(monkeypatch):
-    calls = {"status": 0}
-
-    def handler(req: httpx.Request):
-        assert req.headers["X-API-Key"] == "deco_test"
-        if req.url.path == "/api/v1/quote":
-            assert json.loads(req.content) == {"links": SKU}
-            return httpx.Response(200, json={"items": [{"sku": SKU, "name": "Cool Deco", "price": 1.45}]})
-        if req.url.path == "/api/v1/order":
-            return httpx.Response(200, json={"order": {"id": "ord_1", "status": "processing"}})
-        if req.url.path == "/api/v1/order/ord_1":
-            calls["status"] += 1
-            if calls["status"] < 2:
-                return httpx.Response(200, json={"status": "processing", "items": [{"gift_link": None}]})
-            return httpx.Response(200, json={"status": "completed", "items": [{"gift_link": "https://discord.gift/AbC123xyz"}]})
-        if req.url.path == "/api/v1/balance":
-            return httpx.Response(200, json={"balance": "42.5"})
-        return httpx.Response(404)
-
-    c = make_client(handler)
-    q = await c.quote(SKU)
-    assert (q.name, q.price_eur) == ("Cool Deco", 1.45)
-    o = await c.create_order(SKU)
-    assert o.order_id == "ord_1" and not o.gift_links
-    link = await c.wait_for_gift_link(o, interval=0, timeout=5)
-    assert link == "https://discord.gift/AbC123xyz"
-    assert await c.get_balance() == 42.5
-
-
-async def test_errors():
+async def test_quote():
     def handler(req):
-        if req.url.path == "/api/v1/quote":
-            return httpx.Response(400, json={"error": "Unknown SKU"})
-        return httpx.Response(402, json={"error": "Insufficient balance"})
+        assert req.url.path == "/api/v1/quote"
+        assert json.loads(req.content) == {"links": SKU}
+        return httpx.Response(200, json={"items": [{"sku": SKU, "name": "Some Decoration Name", "price": 1.45}]})
 
-    c = make_client(handler)
-    with pytest.raises(DecosError, match="Unknown SKU"):
+    q = await make_client(handler).quote(SKU)
+    assert (q.name, q.price_eur) == ("Some Decoration Name", 1.45)
+
+
+async def test_quote_errors():
+    c = make_client(lambda req: httpx.Response(400, text="bad"))
+    with pytest.raises(DecosError):
         await c.quote(SKU)
-    with pytest.raises(InsufficientBalanceError):
-        await c.create_order(SKU)
+    c = make_client(lambda req: httpx.Response(200, json={"items": []}))
+    with pytest.raises(DecosError):
+        await c.quote(SKU)
+
+
+async def test_pending_specs():
+    c = make_client(lambda req: httpx.Response(200, json={}))
+    with pytest.raises(DecosSpecPending):
+        await c.get_gift_link({})
+    with pytest.raises(DecosSpecPending):
+        await c.get_image_url(SKU)

@@ -7,17 +7,8 @@ import discord
 if TYPE_CHECKING:
     from bot.shop import Shop
 
-OID = r"D[0-9A-F]{8}"
+OID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
 def shop_of(interaction: discord.Interaction) -> "Shop":
     return interaction.client.shop  # type: ignore[attr-defined]
-
-
-async def reply(interaction: discord.Interaction, content: str | None = None, **kwargs) -> None:
-    """応答済みかどうかに関係なくエフェメラルで返す。"""
-    kwargs.setdefault("ephemeral", True)
-    if interaction.response.is_done():
-        await interaction.followup.send(content, **kwargs)
-    else:
-        await interaction.response.send_message(content, **kwargs)
