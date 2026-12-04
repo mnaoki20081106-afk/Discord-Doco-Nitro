@@ -4,3 +4,5 @@ __pycache__/
 *.db
 *.db-journal
 .venv/
+# PayPay ログイン情報（暗号化済み）と受取台帳
+vendor/paypaython/data/
