@@ -1,6 +1,6 @@
 # Discord デコ自動販売機 Bot
 
-設計書: [`docs/design.md`](docs/design.md)
+設計書: [`docs/design.md`](docs/design.md) / Decos API 仕様: [`docs/decos-api.md`](docs/decos-api.md)（decos.gift/llms.txt）
 
 コマンドなし。起動すると `PANEL_CHANNEL_ID` のチャンネルに購入パネルを自動設置（再起動時は既存パネルを更新）。
 
@@ -29,10 +29,10 @@ python -m bot.main
 | SKU / Shop URL 正規化 | ✅ |
 | Decos quote（設計書の仕様どおり） | ✅ |
 | 価格確認画面 / キャンセル / 期限切れ処理 | ✅ |
-| 入金検知 → 自動仕入れ → DM納品 の流れ | ✅（下記の仕様待ち部分を除く） |
+| Decos 発注 → ステータスポーリング → ギフトリンクDM納品 | ✅ |
+| 商品画像（decos.gift 公開カタログ `/api/catalog` から取得） | ✅ |
+| 再起動時、発注済み注文のポーリング再開 | ✅ |
 | PayPay 支払い作成・入金確認 (`services/payment/paypay.py`) | ⏸ API仕様待ち（現在は「決済機能は準備中」と表示） |
-| Decos 注文レスポンス・ギフトリンク取得 (`DecosClient.get_gift_link`) | ⏸ API仕様待ち |
-| decos.gift からの画像取得 (`DecosClient.get_image_url`) | ⏸ API仕様待ち |
 | 運営用管理パネル | ⏸ PayPay完成後 |
 
 ## テスト

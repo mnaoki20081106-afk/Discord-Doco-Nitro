@@ -11,7 +11,7 @@ from config import Config
 from db import models as m
 from db.orders import OrderRepo, now_iso
 from services.currency import eur_to_jpy
-from services.decos import DecosClient, DecosError, DecosSpecPending
+from services.decos import DecosClient, DecosError
 from services.payment import PaymentProvider, PaymentUnavailable
 from utils.parser import InvalidInputError, normalize_sku
 
@@ -93,10 +93,7 @@ class Shop:
             log.info("quote失敗 sku=%s: %s", sku, e)
             raise ShopError(f"価格を取得できませんでした。\n`{e}`") from None
 
-        try:
-            image_url = await self.decos.get_image_url(sku)
-        except DecosSpecPending:
-            image_url = None
+        image_url = await self.decos.get_image_url(sku, quote.name)
 
         order = await self.repo.create(
             user_id=user_id, sku=sku, original_input=raw_input[:500], item_name=quote.name,
@@ -165,19 +162,29 @@ class Shop:
             self._fulfilling.discard(order_id)
 
     async def _fulfill(self, order_id: str) -> None:
-        if not await self.repo.transition(order_id, m.PAID, m.ORDERING):
-            return
         order = await self.repo.get(order_id)
-        assert order
+        if not order:
+            return
         uid = order["discord_user_id"]
+
+        if order["status"] == m.PAID:
+            if not await self.repo.transition(order_id, m.PAID, m.ORDERING):
+                return
+            try:
+                decos_order_id = await self.decos.create_order(order["sku"])
+            except DecosError as e:
+                await self._fail(order, f"発注失敗: {e}")
+                return
+            await self.repo.update(order_id, decos_order_id=decos_order_id)
+        elif order["status"] == m.ORDERING and order.get("decos_order_id"):
+            decos_order_id = order["decos_order_id"]  # 再起動時: 発注済みの注文を追跡再開
+        else:
+            return
+
         try:
-            res = await self.decos.create_order(order["sku"])
-            link = await self.decos.get_gift_link(res)
-        except (DecosError, DecosSpecPending) as e:
-            log.error("仕入れ失敗 order=%s: %s", order_id, e)
-            await self.repo.transition(order_id, m.ORDERING, m.FAILED)
-            await self.notify_admin(f"🚨 仕入れ失敗 注文 `{order_id}` <@{uid}>: `{e}`")
-            await self.dm(uid, "❌ デコの準備に失敗しました。運営からご連絡します。")
+            link = await self.decos.get_gift_link(decos_order_id)
+        except DecosError as e:
+            await self._fail(order, f"ギフトリンク取得失敗 (Decos order_id={decos_order_id}): {e}")
             return
 
         await self.repo.update(order_id, gift_link=link)
@@ -193,9 +200,15 @@ class Shop:
         if not sent:
             await self.notify_admin(f"⚠️ 注文 `{order_id}` ギフトDM送信失敗 <@{uid}>")
 
+    async def _fail(self, order: dict[str, Any], reason: str) -> None:
+        log.error("仕入れ失敗 order=%s: %s", order["id"], reason)
+        await self.repo.transition(order["id"], m.ORDERING, m.FAILED)
+        await self.notify_admin(f"🚨 注文 `{order['id']}` <@{order['discord_user_id']}> {reason}")
+        await self.dm(order["discord_user_id"], "❌ デコの準備に失敗しました。運営からご連絡します。")
+
     # ------------------------------------------------------------------ 定期処理
     async def resume_pending(self) -> None:
-        for o in await self.repo.list_by_status(m.PAID):
+        for o in await self.repo.list_by_status(m.PAID, m.ORDERING):
             self.spawn(self.fulfill(o["id"]))
 
     async def housekeeping(self) -> None:

@@ -44,6 +44,10 @@ class FakePayment(PaymentProvider):
 
 
 def quote_handler(req):
+    if req.url.path == "/api/catalog":
+        return httpx.Response(200, json={"items": [{"sku": SKU, "name": "Deco", "image": "https://img/x.png"}]})
+    if req.url.path == "/api/v1/order":
+        return httpx.Response(200, json={"order_id": "abc", "total": 2.0, "status": "paid"})
     if req.url.path == "/api/v1/quote":
         return httpx.Response(200, json={"items": [{"sku": SKU, "name": "Deco", "price": 2.0}]})
     return httpx.Response(200, json={"ok": True})
@@ -62,12 +66,12 @@ async def test_auto_flow(tmp_path):
     pay = FakePayment()
     shop = await make_shop(tmp_path, pay)
 
-    async def fake_link(res):
+    async def fake_link(decos_order_id):
         return "https://discord.gift/TEST"
     shop.decos.get_gift_link = fake_link
 
-    order, _ = await shop.create_quote(42, SKU)
-    assert order["price_jpy"] == 368
+    order, image = await shop.create_quote(42, SKU)
+    assert order["price_jpy"] == 368 and image == "https://img/x.png"
     await shop.confirm(order["id"], 42)
     assert (await shop.repo.get(order["id"]))["status"] == m.PENDING_PAYMENT
 
@@ -80,6 +84,7 @@ async def test_auto_flow(tmp_path):
             break
         await asyncio.sleep(0.02)
     o = await shop.repo.get(order["id"])
+    assert o["decos_order_id"] == "abc"
     assert o["status"] == m.DELIVERED and o["gift_link"] == "https://discord.gift/TEST"
     assert "discord.gift/TEST" in shop.bot.user.sent[-1][1]["embed"].description
     await shop.repo.close()
